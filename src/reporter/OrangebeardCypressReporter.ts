@@ -28,6 +28,8 @@ type ActiveItem = {
   name: string;
   cyId: string;
   fullName?: string | null;
+  // a before all / after all hook, which is reported as a test item of its own
+  isHook?: boolean;
 };
 
 
@@ -271,6 +273,23 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
       OrangebeardCypressReporter.previousSuite = OrangebeardCypressReporter.activeSuites.pop() || null;
     });
 
+    this.registerTestEvents();
+
+    this.runner.on(Mocha.Runner.constants.EVENT_RUN_END, async () => {
+      // If we expect spec-level artifacts (video), wait for the plugin's after:spec event.
+      const shouldReportVideo = this.options.reportVideo !== false;
+      if (shouldReportVideo) {
+        await this.waitForSpecArtifacts(15000);
+      }
+
+      // Best-effort: finish now if the (fragile) spec-count heuristic says this was the
+      // last spec. If it's wrong (e.g. a `--spec` subset), the plugin's after:run RUN_END
+      // signal calls finalizeRun(true) once the whole process is actually done.
+      await this.finalizeRun();
+    });
+  }
+
+  private registerTestEvents(): void {
     this.runner.on(Mocha.Runner.constants.EVENT_TEST_BEGIN, (test: any) => {
       this.handleTestBegin(test);
     });
@@ -290,18 +309,36 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
           }
 
           const testId = this.getCurrentTestTempId();
+          // An open step means a before each / after each hook is the thing that failed.
+          const stepId = this.getCurrentStepTempId();
           if (testId) {
             for (const entry of buildErrorLogs(err)) {
-              this.logMessage(testId, entry.message, entry.level, null, entry.logFormat);
+              this.logMessage(testId, entry.message, entry.level, stepId, entry.logFormat);
             }
           }
+          // Cypress does not emit EVENT_HOOK_END for a failing hook.
+          this.finishStep({ status: 'failed' }, stepId);
 
           // Do not attach screenshots here.
           // Cypress emits `after:screenshot` for failure screenshots; we attach them there using the real file path.
 
-          this.finishTest(test);
+          // A before all / after all item ends here. A test stays open until EVENT_TEST_END,
+          // so its after each hooks can still be reported as steps of it.
+          const current = OrangebeardCypressReporter.activeTests[OrangebeardCypressReporter.activeTests.length - 1];
+          if (current?.isHook) {
+            this.finishTest(test);
+          }
         })(),
       );
+    });
+
+    // Cypress emits this after the after each hooks. Passed and skipped tests are finished by
+    // then; this closes the failed ones.
+    this.runner.on(Mocha.Runner.constants.EVENT_TEST_END, (test: any) => {
+      const current = OrangebeardCypressReporter.activeTests[OrangebeardCypressReporter.activeTests.length - 1];
+      if (current && current.cyId === test.id) {
+        this.finishTest(test);
+      }
     });
 
     this.runner.on(Mocha.Runner.constants.EVENT_TEST_PENDING, (test: any) => {
@@ -319,7 +356,11 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
       }
 
       if (activeItemArray.find((s) => s.cyId === hook.id) === undefined) {
-        isTest ? this.startTest(hook, hookType) : this.startStep(hook);
+        if (!isTest) {
+          this.startStep(hook);
+        } else if (this.startTest(hook, hookType)) {
+          OrangebeardCypressReporter.activeTests[OrangebeardCypressReporter.activeTests.length - 1].isHook = true;
+        }
       }
     });
 
@@ -335,7 +376,8 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
             }
           }
         }
-        this.finishTest(hook);
+        // Not hook.state: Cypress copies the previous test's state onto the hook.
+        this.finishTest({ state: hook.status });
       } else {
         if (hook.status === 'failed') {
           const stepId = this.getCurrentStepTempId();
@@ -348,19 +390,6 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
         }
         this.finishStep(hook, this.getCurrentStepTempId());
       }
-    });
-
-    this.runner.on(Mocha.Runner.constants.EVENT_RUN_END, async () => {
-      // If we expect spec-level artifacts (video), wait for the plugin's after:spec event.
-      const shouldReportVideo = this.options.reportVideo !== false;
-      if (shouldReportVideo) {
-        await this.waitForSpecArtifacts(15000);
-      }
-
-      // Best-effort: finish now if the (fragile) spec-count heuristic says this was the
-      // last spec. If it's wrong (e.g. a `--spec` subset), the plugin's after:run RUN_END
-      // signal calls finalizeRun(true) once the whole process is actually done.
-      await this.finalizeRun();
     });
   }
 
