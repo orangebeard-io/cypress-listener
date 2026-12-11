@@ -192,3 +192,15 @@ test('passing test with hooks is finished exactly once', () => {
     'finish my test PASSED',
   ]);
 });
+
+test('passing all-hook is PASSED even when Cypress copies a failed test state onto it', () => {
+  for (const hookName of ['before all', 'after all']) {
+    const { runner, report } = setup();
+    const hook = { ...aHook(hookName), state: 'failed' };
+
+    runner.emit('hook', hook);
+    runner.emit('hook end', hook);
+
+    assert.equal(report[report.length - 1], `finish "${hookName}" hook PASSED`);
+  }
+});

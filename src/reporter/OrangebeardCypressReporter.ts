@@ -376,7 +376,8 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
             }
           }
         }
-        this.finishTest(hook);
+        // Not hook.state: Cypress copies the previous test's state onto the hook.
+        this.finishTest({ state: hook.status });
       } else {
         if (hook.status === 'failed') {
           const stepId = this.getCurrentStepTempId();
