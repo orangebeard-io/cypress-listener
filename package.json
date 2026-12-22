@@ -24,7 +24,7 @@
     "clean": "rimraf dist",
     "build": "npm run clean && tsc -p tsconfig.json",
     "prepublishOnly": "npm run build",
-    "test": "npm run build && node --test dist/test/**/*.test.js",
+    "test": "npm run build && node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./dist/test/support/orangebeardNodeReporter.js --test-reporter-destination=stdout dist/test/**/*.test.js",
     "get-version": "echo $npm_package_version",
     "update-version": "release-it --ci --no-git --no-npm.publish",
     "create-changelog": "auto-changelog --template changelog-template.hbs --starting-version v$npm_package_version"
@@ -47,7 +47,7 @@
   "homepage": "https://github.com/orangebeard-io/cypress-listener#readme",
   "dependencies": {
     "@js-joda/core": "^6.3.2",
-    "@orangebeard-io/javascript-client": "^2.0.12",
+    "@orangebeard-io/javascript-client": "^2.0.13",
     "flatted": "^3.5.1",
     "glob": "^15.0.0",
     "minimatch": "^11.0.10",
