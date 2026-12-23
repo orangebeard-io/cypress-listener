@@ -248,8 +248,7 @@ Orangebeard, the worker logs a warning and **reports to a new test run instead**
 This usually means that the UUID is left over from an earlier pipeline. To prevent it, set the UUID for each pipeline run,
 never machine-wide, and start a new shared run when you re-run jobs.
 
-The check needs an Orangebeard installation and an `@orangebeard-io/javascript-client` (newer than 2.0.13) that support it.
-Without them, workers join the run they were given.
+The check needs an Orangebeard installation that supports it. Without it, workers join the run they were given.
 
 ## What gets reported
 - Suites and tests from Mocha

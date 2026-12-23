@@ -1,7 +1,5 @@
 import type { UUID } from 'crypto';
-
-// Same as the client's TestRunState, which older 2.x clients do not have.
-export type TestRunState = 'RUNNING' | 'FINISHED' | 'PROCESSED' | 'UNKNOWN';
+import type { TestRunState } from '@orangebeard-io/javascript-client/dist/client/models/TestRunState';
 
 export type SharedRunDecision = {
   /** The run to report to; null when a new run was needed but could not be started. */
@@ -11,7 +9,7 @@ export type SharedRunDecision = {
 };
 
 type SharedRunDependencies = {
-  /** null when there is no usable answer, e.g. with an older client or Orangebeard installation */
+  /** null when there is no usable answer, e.g. with an older Orangebeard installation */
   getState: (testRunUUID: UUID) => Promise<TestRunState | null>;
   startNewRun: () => Promise<UUID | null>;
   /** A run that was started a moment ago may not be known yet, so UNKNOWN is checked again. */

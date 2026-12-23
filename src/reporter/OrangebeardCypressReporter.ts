@@ -512,8 +512,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
     // Prepared up front: tests start while the check is still busy, and a run must not start after them.
     const replacement = this.getTestRunToStart(OrangebeardCypressReporter.resolvedTestset!);
     const decision = resolveSharedRun(testRunUUID, {
-      // Optional call: clients up to 2.0.13 cannot check the state yet.
-      getState: async (uuid) => (await clientAny.client.getTestRunState?.(uuid)) ?? null,
+      getState: (uuid) => clientAny.client.getTestRunState(uuid),
       startNewRun: () => {
         const attributes = [...(replacement.attributes ?? []), { key: 'replaces_run', value: testRunUUID }];
         return clientAny.client.startTestRun({ ...replacement, attributes });

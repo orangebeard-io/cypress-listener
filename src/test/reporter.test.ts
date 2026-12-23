@@ -231,12 +231,11 @@ test('a stale shared run is replaced by a new run, which every spec reports to a
   }
 });
 
-for (const state of ['RUNNING', null, 'client without state check']) {
+for (const state of ['RUNNING', null]) {
   test(`a shared run is joined and never finished by a worker (state: ${state})`, async () => {
     resetReporterStatics();
     const R: any = OrangebeardCypressReporter;
     const { client, started, finished } = sharedRunClient(state);
-    if (state === 'client without state check') delete (client.client as any).getTestRunState;
     R.client = client;
 
     const reporter: any = makeReporterWithOptions({});
