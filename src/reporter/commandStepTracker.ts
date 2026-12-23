@@ -4,7 +4,7 @@ import { level, status } from '../constants';
 
 export type CommandStepTrackerDeps = {
   isDisabled: () => boolean;
-  getTime: () => string;
+  getTime: (epochMillis?: number) => string;
   getTestRunUUID: () => UUID;
   getCurrentTestUUID: () => UUID | null;
   resolveTestIdForNameKey: (name: string) => UUID | null;
@@ -17,6 +17,7 @@ export type CommandStepTrackerDeps = {
     logLevel: string,
     stepId?: UUID | null,
     logFormat?: 'PLAIN_TEXT' | 'MARKDOWN',
+    logTime?: string,
   ) => UUID;
   formatAsMarkdownJson: (value: unknown) => string;
 };
@@ -41,25 +42,26 @@ export class CommandStepTracker {
       if (this.commandSteps.has(commandId)) return;
 
       const resolvedTestId =
-        typeof evt.testFullTitle === 'string' ? this.deps.resolveTestIdForNameKey(evt.testFullTitle) : null;
+        typeof evt.testTitle === 'string' ? this.deps.resolveTestIdForNameKey(evt.testTitle) : null;
       const testId = resolvedTestId ?? this.deps.getCurrentTestUUID();
       if (!testId) return;
 
       const commandName = typeof evt.commandName === 'string' && evt.commandName.trim() ? evt.commandName.trim() : null;
       const stepName = commandName ?? 'Cypress command';
 
+      const startTime = this.deps.getTime(evt.time);
       const stepId = this.deps.startStep({
         testRunUUID: this.deps.getTestRunUUID(),
         testUUID: testId,
         stepName,
-        startTime: this.deps.getTime(),
+        startTime,
       } as any);
 
       this.commandSteps.set(commandId, stepId);
 
       if (evt.message !== undefined && evt.message !== null && String(evt.message).trim()) {
         if (typeof evt.message === 'string') {
-          this.deps.logMessage(testId, String(evt.message), level.INFO, stepId, 'PLAIN_TEXT');
+          this.deps.logMessage(testId, String(evt.message), level.INFO, stepId, 'PLAIN_TEXT', startTime);
         } else {
           this.deps.logMessage(
             testId,
@@ -67,6 +69,7 @@ export class CommandStepTracker {
             level.INFO,
             stepId,
             'MARKDOWN',
+            startTime,
           );
         }
       }
@@ -84,7 +87,7 @@ export class CommandStepTracker {
     this.deps.finishStep(stepId, {
       testRunUUID: this.deps.getTestRunUUID(),
       status: stepStatus,
-      endTime: this.deps.getTime(),
+      endTime: this.deps.getTime(evt.time),
     } as any);
 
     this.commandSteps.delete(commandId);

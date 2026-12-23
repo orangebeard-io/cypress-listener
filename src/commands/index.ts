@@ -1,148 +1,127 @@
-export type OrangebeardLogPayload = {
-  level: 'debug' | 'info' | 'warn' | 'error';
-  message: unknown;
-};
+import { FLUSH_HOOK_NAME } from '../flushHook';
 
-export type OrangebeardCommandStepPayload = {
-  event: 'start' | 'finish';
-  commandId: string;
-  commandName?: string;
-  message?: string;
-  state?: 'passed' | 'failed' | 'skipped' | string;
-  testFullTitle?: string;
-  wallClockStartedAt?: number;
-  wallClockEndedAt?: number;
-};
+/** Sent to the plugin's `orangebeard_report` task. Times are in milliseconds since the epoch. */
+export type OrangebeardReportItem =
+  | { type: 'log'; testTitle?: string; level: 'debug' | 'info' | 'warn' | 'error'; message: string; time: number }
+  | {
+      type: 'step';
+      testTitle?: string;
+      commandId: string;
+      commandName?: string;
+      message?: unknown;
+      state?: 'passed' | 'failed' | 'skipped' | string;
+      startedAt?: number;
+      // Missing when the command had not ended yet
+      endedAt?: number;
+    };
 
 export type RegisterOrangebeardCommandsOptions = {
   captureCypressCommandSteps?: boolean;
 };
 
-function normalizeCypressLogArgs(...args: any[]): any {
-  // Cypress event handlers often provide (attrs, log) or just (log)
-  for (const a of args) {
-    if (a && typeof a === 'object' && typeof a.id === 'string') return a;
-  }
-  return args[0];
-}
-
-function getCurrentTestFullTitle(): string | undefined {
+/** The test, or the before all / after all hook, that is running now. Written like the reporter does. */
+function getCurrentTestTitle(): string | undefined {
+  const { Cypress, cy } = globalThis as any;
   try {
-    const cyAny = (globalThis as any).cy;
-    const runnable = cyAny?.state?.('runnable');
-    const fullTitle = runnable?.fullTitle?.();
-    if (typeof fullTitle === 'string' && fullTitle.trim()) return fullTitle.trim();
+    const runnable = cy.state('runnable');
+    const isAllHook = runnable?.type === 'hook' && /^(before|after) all/.test(runnable.hookName ?? '');
+    return (isAllHook ? runnable.titlePath() : Cypress.currentTest.titlePath).join(' -- ');
   } catch {
-    // ignore
+    return undefined;
   }
-  return undefined;
 }
 
-function registerCommandStepCapture(): void {
-  const CypressAny = (globalThis as any).Cypress;
-  const cyAny = (globalThis as any).cy;
-  if (!CypressAny?.on || !cyAny?.task) return;
+function toSerializable(message: unknown): unknown {
+  if (typeof message !== 'object' || message === null) return message;
+  try {
+    return JSON.parse(JSON.stringify(message));
+  } catch {
+    return String(message);
+  }
+}
 
-  const started = new Set<string>();
-  const finished = new Set<string>();
+function toMillis(timestamp: unknown): number | undefined {
+  return typeof timestamp === 'number' ? Math.floor(timestamp) : undefined;
+}
 
-  CypressAny.on('log:added', (...args: any[]) => {
-    const log = normalizeCypressLogArgs(...args);
-    const id = log?.id;
-    if (typeof id !== 'string' || !id) return;
+function toStep(log: any, testTitle: string | undefined): OrangebeardReportItem | null {
+  const name = log.get('name');
+  const message = log.get('message');
 
-    // Don't create steps for our own forwarding tasks.
-    if (log?.name === 'task' && String(log?.message ?? '').includes('orangebeard_')) return;
+  // Hidden: a command that was called with `{ log: false }`
+  if (log.get('hidden')) return null;
+  if (name === 'task' && String(message ?? '').includes('orangebeard_')) return null;
 
-    if (started.has(id)) return;
-    started.add(id);
-
-    cyAny.task('orangebeard_step', {
-      event: 'start',
-      commandId: id,
-      commandName: log?.name,
-      message: log?.message,
-      testFullTitle: getCurrentTestFullTitle(),
-      wallClockStartedAt: log?.wallClockStartedAt,
-    } satisfies OrangebeardCommandStepPayload);
-  });
-
-  CypressAny.on('log:changed', (...args: any[]) => {
-    const log = normalizeCypressLogArgs(...args);
-    const id = log?.id;
-    if (typeof id !== 'string' || !id) return;
-
-    if (!started.has(id)) {
-      // Some Cypress versions may skip log:added for certain events.
-      started.add(id);
-      cyAny.task('orangebeard_step', {
-        event: 'start',
-        commandId: id,
-        commandName: log?.name,
-        message: log?.message,
-        testFullTitle: getCurrentTestFullTitle(),
-        wallClockStartedAt: log?.wallClockStartedAt,
-      } satisfies OrangebeardCommandStepPayload);
-    }
-
-    if (finished.has(id)) return;
-
-    const state = log?.state;
-    const isDone = state === 'passed' || state === 'failed' || state === 'skipped';
-    if (!isDone) return;
-
-    finished.add(id);
-
-    cyAny.task('orangebeard_step', {
-      event: 'finish',
-      commandId: id,
-      commandName: log?.name,
-      message: log?.message,
-      state,
-      testFullTitle: getCurrentTestFullTitle(),
-      wallClockEndedAt: log?.wallClockEndedAt,
-    } satisfies OrangebeardCommandStepPayload);
-  });
+  return {
+    type: 'step',
+    testTitle,
+    commandId: log.get('id'),
+    commandName: name,
+    message: toSerializable(message),
+    state: log.get('state'),
+    startedAt: toMillis(log.get('createdAtTimestamp')),
+    endedAt: log.get('ended') ? toMillis(log.get('updatedAtTimestamp')) ?? Date.now() : undefined,
+  };
 }
 
 /**
- * Register a minimal integration that forwards `cy.log(...)` to the Orangebeard reporter.
+ * Report `cy.log(...)` messages and, by default, Cypress commands (as steps) to Orangebeard.
  *
  * Usage (in your Cypress support file):
  *   import { registerOrangebeardCommands } from '@orangebeard-io/cypress-listener/commands'
  *   registerOrangebeardCommands()
+ *
+ * Cypress fails a test in which a command is called while another one is running. So everything is
+ * kept here, and sent by a single command in a hook after each test.
  */
 export function registerOrangebeardCommands(options: RegisterOrangebeardCommandsOptions = {}): void {
-  const CypressAny = (globalThis as any).Cypress;
-  if (!CypressAny?.Commands?.overwrite) {
+  const { Cypress, afterEach, after } = globalThis as any;
+  if (!Cypress?.Commands?.overwrite) {
     // Not running inside Cypress browser context.
     return;
   }
 
-  const capture = options.captureCypressCommandSteps ?? true;
-  if (capture) {
-    registerCommandStepCapture();
+  let pending: Array<() => OrangebeardReportItem | null> = [];
+
+  if (options.captureCypressCommandSteps ?? true) {
+    Cypress.on('log:added', (_attributes: unknown, log: any) => {
+      if (typeof log?.get !== 'function') return;
+      const testTitle = getCurrentTestTitle();
+      // Read when sending: by then it is known how the command ended
+      pending.push(() => toStep(log, testTitle));
+    });
   }
 
-  CypressAny.Commands.overwrite('log', (originalFn: (...args: any[]) => any, ...args: any[]) => {
-    const message = args.reduce((result: string, logItem: any) => {
-      if (typeof logItem === 'object') {
-        try {
-          return [result, JSON.stringify(logItem)].join(' ');
-        } catch {
-          return [result, String(logItem)].join(' ');
-        }
-      }
-
-      return [result, logItem ? logItem.toString() : ''].join(' ');
-    }, '');
-
-    // Forward to the plugin process.
-    (globalThis as any).cy?.task?.('orangebeard_log', {
+  Cypress.Commands.overwrite('log', (originalFn: (...args: any[]) => any, ...args: any[]) => {
+    const message = args
+      .map((arg) => (typeof arg === 'object' ? toText(arg) : String(arg ?? '')))
+      .join(' ');
+    const item: OrangebeardReportItem = {
+      type: 'log',
+      testTitle: getCurrentTestTitle(),
       level: 'info',
       message,
-    } satisfies OrangebeardLogPayload);
+      time: Date.now(),
+    };
+    pending.push(() => item);
 
     return originalFn(...args);
   });
+
+  const flush = () => {
+    const items = pending.map((read) => read()).filter((item) => item !== null);
+    pending = [];
+    if (items.length > 0) (globalThis as any).cy.task('orangebeard_report', items, { log: false });
+  };
+  afterEach(FLUSH_HOOK_NAME, flush);
+  // For the after all hooks
+  after(FLUSH_HOOK_NAME, flush);
+}
+
+function toText(value: unknown): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
 }

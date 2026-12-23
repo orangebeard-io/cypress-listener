@@ -2,6 +2,7 @@ import { IPC_EVENTS } from '../ipcEvents';
 import { connectIPCClient } from './ipcClient';
 import { createAfterRunHandler } from './afterRun';
 import { isExplicitlyDisabled } from '../utils';
+import type { OrangebeardReportItem } from '../commands';
 import type { OrangebeardPluginCallbacks } from './types';
 
 /**
@@ -19,6 +20,23 @@ function registerOrangebeardPlugin(
   const emit = isExplicitlyDisabled(config?.reporterOptions) ? () => undefined : connectIPCClient(config);
 
   on('task', {
+    // Everything the browser commands collected during a test
+    orangebeard_report(items: OrangebeardReportItem[]) {
+      for (const item of items) {
+        if (item.type === 'log') {
+          emit(IPC_EVENTS.LOG, item);
+          continue;
+        }
+
+        const { commandId, commandName, message, state, testTitle, startedAt, endedAt } = item;
+        emit(IPC_EVENTS.COMMAND_STEP, { event: 'start', commandId, commandName, message, testTitle, time: startedAt });
+        if (endedAt !== undefined) {
+          emit(IPC_EVENTS.COMMAND_STEP, { event: 'finish', commandId, state, time: endedAt });
+        }
+      }
+      return null;
+    },
+
     orangebeard_log(log: any) {
       emit(IPC_EVENTS.LOG, log);
       return null;

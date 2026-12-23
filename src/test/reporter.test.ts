@@ -816,3 +816,34 @@ test('CommandStepTracker starts and finishes a step', () => {
   assert.equal(calls[0][0], 'startStep');
   assert.equal(calls.find((c) => c[0] === 'finishStep')[0], 'finishStep');
 });
+
+test('CommandStepTracker reports a step on its own test, with its own times', () => {
+  const calls: any[] = [];
+  const tracker = new CommandStepTracker({
+    isDisabled: () => false,
+    getTime: (epochMillis?: number) => `t${epochMillis}`,
+    getTestRunUUID: () => '00000000-0000-0000-0000-000000000010',
+    getCurrentTestUUID: () => '00000000-0000-0000-0000-000000000020',
+    resolveTestIdForNameKey: (name) =>
+      name === 'my suite -- my test' ? '00000000-0000-0000-0000-000000000021' : null,
+    startStep: (payload: any) => {
+      calls.push(['start', payload.testUUID, payload.startTime]);
+      return '00000000-0000-0000-0000-000000000030';
+    },
+    finishStep: (_id: any, payload: any) => calls.push(['finish', payload.status, payload.endTime]),
+    logMessage: (testId: any, message: any, _level: any, _stepId: any, _format: any, logTime: any) => {
+      calls.push(['log', testId, message, logTime]);
+      return '00000000-0000-0000-0000-000000000040';
+    },
+    formatAsMarkdownJson: (v: unknown) => String(v),
+  });
+
+  tracker.handleEvent({ event: 'start', commandId: 'a', commandName: 'get', message: 'foo', testTitle: 'my suite -- my test', time: 1 });
+  tracker.handleEvent({ event: 'finish', commandId: 'a', state: 'failed', time: 2 });
+
+  assert.deepEqual(calls, [
+    ['start', '00000000-0000-0000-0000-000000000021', 't1'],
+    ['log', '00000000-0000-0000-0000-000000000021', 'foo', 't1'],
+    ['finish', 'FAILED', 't2'],
+  ]);
+});

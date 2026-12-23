@@ -5,6 +5,7 @@ import Mocha from 'mocha';
 import OrangebeardAsyncV3Client from '@orangebeard-io/javascript-client/dist/client/OrangebeardAsyncV3Client';
 import type { Attachment } from '@orangebeard-io/javascript-client/dist/client/models/Attachment';
 
+import { isFlushHook } from '../flushHook';
 import { IPC_EVENTS } from '../ipcEvents';
 import { startIPCServer } from '../ipcServer';
 import { level, status, testEntity } from '../constants';
@@ -69,8 +70,8 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
         OrangebeardCypressReporter.noteActivity();
         OrangebeardCypressReporter.client!.finishStep(stepId, payload as any);
       },
-      logMessage: (testId, message, logLevel, stepId, logFormat) =>
-        this.logMessage(testId, message, logLevel, stepId ?? null, logFormat ?? 'PLAIN_TEXT'),
+      logMessage: (testId, message, logLevel, stepId, logFormat, logTime) =>
+        this.logMessage(testId, message, logLevel, stepId ?? null, logFormat ?? 'PLAIN_TEXT', logTime),
       formatAsMarkdownJson,
     });
 
@@ -149,7 +150,11 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
         });
 
         server.on(IPC_EVENTS.LOG, (log: any) => {
-          const testId = this.getCurrentTestTempId();
+          const testOfLog =
+            typeof log?.testTitle === 'string'
+              ? resolveTestIdForNameKey(OrangebeardCypressReporter.testNameToUUID, log.testTitle)
+              : null;
+          const testId = testOfLog ?? this.getCurrentTestTempId();
           if (!testId) return;
 
           const normalized = normalizeIncomingLog(log);
@@ -157,8 +162,9 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
             testId,
             normalized.message,
             normalized.level,
-            this.getCurrentStepTempId(),
+            testOfLog ? null : this.getCurrentStepTempId(),
             normalized.logFormat,
+            getTime(log?.time),
           );
         });
 
@@ -359,6 +365,8 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
     });
 
     this.runner.on(Mocha.Runner.constants.EVENT_HOOK_BEGIN, (hook: any) => {
+      if (isFlushHook(hook)) return;
+
       let isTest = true;
       let activeItemArray: ActiveItem[] = OrangebeardCypressReporter.activeTests;
       const hookType = hook.hookName?.startsWith('before') ? testEntity.BEFORE : testEntity.AFTER;
@@ -378,6 +386,8 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
     });
 
     this.runner.on(Mocha.Runner.constants.EVENT_HOOK_END, (hook: any) => {
+      if (isFlushHook(hook)) return;
+
       const isTest = !(hook.hookName?.startsWith('before each') || hook.hookName?.startsWith('after each'));
 
       if (isTest) {
@@ -577,6 +587,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
     logLevel: string,
     stepId: UUID | null = null,
     logFormat: 'PLAIN_TEXT' | 'MARKDOWN' = 'PLAIN_TEXT',
+    logTime = getTime(),
   ): UUID {
     if (OrangebeardCypressReporter.disabled) {
       return '' as unknown as UUID;
@@ -591,7 +602,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
       testRunUUID: OrangebeardCypressReporter.testRun,
       testUUID: testId,
       stepUUID: stepId ?? undefined,
-      logTime: getTime(),
+      logTime,
       message,
       logLevel,
       logFormat,

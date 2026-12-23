@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as glob from 'glob';
 import * as minimatch from 'minimatch';
-import { ZonedDateTime } from '@js-joda/core';
+import { Instant, ZonedDateTime, ZoneId } from '@js-joda/core';
 
 import type { Attribute } from '@orangebeard-io/javascript-client/dist/client/models/Attribute';
 import type { OrangebeardParameters } from '@orangebeard-io/javascript-client/dist/client/models/OrangebeardParameters';
@@ -51,8 +51,9 @@ export async function getBytes(filePath: string): Promise<Buffer> {
   return fs.readFileSync(filePath);
 }
 
-export function getTime(): string {
-  return ZonedDateTime.now().withFixedOffsetZone().toString();
+/** Now, or the given moment, in the format Orangebeard expects. */
+export function getTime(epochMillis = Date.now()): string {
+  return ZonedDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), ZoneId.systemDefault()).withFixedOffsetZone().toString();
 }
 
 export function getOrangebeardClientSettings(configuration: any = {}): OrangebeardParameters {

@@ -204,3 +204,18 @@ test('passing all-hook is PASSED even when Cypress copies a failed test state on
     assert.equal(report[report.length - 1], `finish "${hookName}" hook PASSED`);
   }
 });
+
+test('the hooks in which the browser commands send their data are not reported', () => {
+  const { runner, report } = setup();
+  const each = '"after each" hook: send to Orangebeard';
+  const all = '"after all" hook: send to Orangebeard';
+
+  runner.emit('test', aTest());
+  for (const title of [each, all]) {
+    runner.emit('hook', { type: 'hook', title, hookName: title.includes('each') ? 'after each' : 'after all' });
+    runner.emit('hook end', { type: 'hook', title, hookName: title.includes('each') ? 'after each' : 'after all' });
+  }
+  runner.emit('pass', aTest('passed'));
+
+  assert.deepEqual(report, ['start TEST my test', 'finish my test PASSED']);
+});
