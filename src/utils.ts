@@ -107,6 +107,11 @@ export function getStartTestRun(params: {
   };
 }
 
+/** Explicit opt-out: reporterOptions.disabled or ORANGEBEARD_DISABLED. */
+export function isExplicitlyDisabled(reporterOptions: any): boolean {
+  return reporterOptions?.disabled === true || /^(1|true)$/i.test(process.env.ORANGEBEARD_DISABLED?.trim() ?? '');
+}
+
 export function getTotalSpecs(config: any): number {
   if (config.testFiles == null && config.specPattern == null) {
     throw new Error('Missing testFiles or specPattern property!');
@@ -119,7 +124,8 @@ export function getTotalSpecs(config: any): number {
     sort: true,
     absolute: true,
     nodir: true,
-    ignore: [config.supportFile].concat(getFixtureFolderPattern(config)),
+    // supportFile is `false` when the project has none
+    ignore: [config.supportFile, ...getFixtureFolderPattern(config)].filter(Boolean),
   };
 
   const doesNotMatchAllIgnoredPatterns = (file: string) =>

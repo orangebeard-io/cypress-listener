@@ -1,17 +1,13 @@
-import * as fs from 'node:fs';
-
+import { isBlockingLockfile, listLockfiles } from '../reporter/lockfile';
 import type { OrangebeardPluginCallbacks } from './types';
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function hasOrangebeardLockfiles(): boolean {
-  try {
-    return fs.readdirSync(process.cwd()).some((f) => /^orangebeard-.*\.lock$/i.test(f));
-  } catch {
-    return false;
-  }
+// The reporter runs in the parent process of the plugin, see ipcChannelId.ts.
+function hasBlockingLockfiles(): boolean {
+  return listLockfiles().some((f) => isBlockingLockfile(f, process.ppid));
 }
 
 /**
@@ -38,7 +34,7 @@ export function createAfterRunHandler(
     const timeoutMs = callbacks?.lockfileTimeoutMs ?? 5 * 60_000;
     const startedAt = Date.now();
 
-    while (hasOrangebeardLockfiles()) {
+    while (hasBlockingLockfiles()) {
       if (timeoutMs > 0 && Date.now() - startedAt > timeoutMs) {
         // eslint-disable-next-line no-console
         console.warn(

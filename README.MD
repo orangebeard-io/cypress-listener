@@ -93,6 +93,7 @@ ORANGEBEARD_TESTSET="My Cypress run"
 ORANGEBEARD_DESCRIPTION="My awesome testrun"
 ORANGEBEARD_ATTRIBUTES="key:value; value;"
 ORANGEBEARD_REFERENCE_URL="https://ci.example/job/123"
+ORANGEBEARD_LOCKFILE_INACTIVITY_MINUTES=120
 ```
 
 ### 2) Configure Cypress (reporter + plugin)
@@ -155,9 +156,11 @@ These are passed under `reporterOptions` in `cypress.config.*`.
   - If `false`, videos are not attached.
 
 - `cleanupOldLockfiles` (boolean, default: `true`)
-  - If `true`, the reporter will delete any existing `orangebeard-*.lock` files **before** creating its own lockfile.
-  - This prevents Cypress from waiting on stale lockfiles left behind by previous runs that were killed/crashed.
-  - Set to `false` to keep the previous behavior (leave existing lockfiles in place and only warn).
+  - If `true`, the reporter deletes stale `orangebeard-*.lock` files **before** creating its own lockfile.
+  - A lockfile is stale when its process no longer exists, or when nothing was reported for
+    `ORANGEBEARD_LOCKFILE_INACTIVITY_MINUTES` (default: `120`). Long runs stay active as long as they report.
+  - Lockfiles of other workers that are still running are left alone.
+  - Set to `false` to never delete existing lockfiles and only warn.
 
 - `parallelMode` (boolean, default: `false`)
   - When `true`, the reporter will **not** finish the test run (because each parallel worker can’t know when the overall run is done).
@@ -181,7 +184,7 @@ registerOrangebeardPlugin(on, config, {
 ```
 
 - `waitForLockfiles` (boolean, default: `true`)
-  - If `true`, the plugin waits in `after:run` until `orangebeard-*.lock` files are gone.
+  - If `true`, the plugin waits in `after:run` until the lockfile of its own reporter is gone.
   - If `false`, Cypress may exit before the reporter finishes async IO/flush.
 
 - `lockfilePollIntervalMs` (number, default: `500`)
@@ -234,6 +237,18 @@ Workflow:
    ```
    npx orangebeard-cy finish-run --testRunUUID <uuid>
    ```
+
+### When the shared run is already finished
+Before joining, each worker checks whether the shared run is still open. If the run is finished or not known by
+Orangebeard, the worker logs a warning and **reports to a new test run instead**, so no results are lost. The new run:
+- has the attribute `replaces_run:<old uuid>`;
+- is finished by the worker itself;
+- is not shared: every worker with an outdated UUID gets its own run.
+
+This usually means that the UUID is left over from an earlier pipeline. To prevent it, set the UUID for each pipeline run,
+never machine-wide, and start a new shared run when you re-run jobs.
+
+The check needs an Orangebeard installation that supports it. Without it, workers join the run they were given.
 
 ## What gets reported
 - Suites and tests from Mocha

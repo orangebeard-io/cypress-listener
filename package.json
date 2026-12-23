@@ -47,7 +47,7 @@
   "homepage": "https://github.com/orangebeard-io/cypress-listener#readme",
   "dependencies": {
     "@js-joda/core": "^6.3.2",
-    "@orangebeard-io/javascript-client": "^2.0.13",
+    "@orangebeard-io/javascript-client": "^2.0.14",
     "flatted": "^3.5.1",
     "glob": "^15.0.0",
     "minimatch": "^11.0.10",

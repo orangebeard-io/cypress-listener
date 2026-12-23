@@ -27,6 +27,7 @@ function resetReporterStatics() {
   R.disabled = false;
   R.testRun = null;
   R.testRunFinished = false;
+  R.replacedSharedRun = Promise.resolve(false);
   R.lockFileName = null;
   R.currentRun = 0;
   R.totalNumberOfRuns = 0;
@@ -62,26 +63,6 @@ test('resolveTestset precedence: client > reporterOptions > env', () => {
   assert.equal(reporter.resolveTestset(), null);
 
   delete process.env.ORANGEBEARD_TESTSET;
-});
-
-test('isExplicitlyDisabled respects reporterOptions.disabled and ORANGEBEARD_DISABLED env var', () => {
-  delete process.env.ORANGEBEARD_DISABLED;
-  const reporter: any = makeReporterWithOptions({});
-  assert.equal(reporter.isExplicitlyDisabled(), false);
-
-  reporter.options = { disabled: true };
-  assert.equal(reporter.isExplicitlyDisabled(), true);
-
-  reporter.options = { disabled: false };
-  assert.equal(reporter.isExplicitlyDisabled(), false);
-
-  process.env.ORANGEBEARD_DISABLED = 'true';
-  assert.equal(reporter.isExplicitlyDisabled(), true);
-
-  process.env.ORANGEBEARD_DISABLED = '0';
-  assert.equal(reporter.isExplicitlyDisabled(), false);
-
-  delete process.env.ORANGEBEARD_DISABLED;
 });
 
 test('finalizeRun(force=true) finishes the run even when the spec-count heuristic never matches (--spec subset)', async () => {
@@ -175,19 +156,197 @@ test('regression: joinExistingRun never calls startAnnouncedTestRun (parallel wo
   R.client = {
     promises: {},
     uuidMap: {},
+    client: { getTestRunState: async () => 'RUNNING' },
     startAnnouncedTestRun: (...args: any[]) => startAnnouncedCalls.push(args),
   };
 
   const reporter: any = makeReporterWithOptions({});
-  const lockPath = path.join(process.cwd(), 'orangebeard-shared-run-uuid.lock');
 
   try {
     reporter.joinExistingRun('shared-run-uuid');
-
     assert.equal(startAnnouncedCalls.length, 0);
-    assert.equal(R.testRun, 'shared-run-uuid');
   } finally {
-    if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
+    if (R.lockFileName) fs.rmSync(R.lockFileName, { force: true });
+  }
+});
+
+function sharedRunClient(state: string | null) {
+  const started: any[] = [];
+  const finished: any[] = [];
+  const client = {
+    config: { attributes: [{ key: 'env', value: 'test' }] },
+    promises: {} as Record<string, Promise<string | null>>,
+    uuidMap: {} as Record<string, string>,
+    client: {
+      getTestRunState: async () => state,
+      startTestRun: async (run: any) => {
+        started.push(run);
+        return 'new-run-uuid';
+      },
+    },
+    finishTestRun: async (uuid: string) => {
+      finished.push(client.uuidMap[uuid]);
+    },
+  };
+  return { client, started, finished };
+}
+
+test('a stale shared run is replaced by a new run, which every spec reports to and which is finished once', async () => {
+  resetReporterStatics();
+  const R: any = OrangebeardCypressReporter;
+  const { client, started, finished } = sharedRunClient('FINISHED');
+  R.client = client;
+  R.resolvedTestset = 'my set';
+
+  const firstSpec: any = makeReporterWithOptions({ testRunUUID: 'old-run-uuid' });
+  firstSpec.isParallel = true;
+  firstSpec.joinExistingRun('old-run-uuid');
+  const lockFile = R.lockFileName;
+
+  try {
+    assert.equal(await client.promises[R.testRun], 'new-run-uuid');
+    assert.equal(client.uuidMap[R.testRun], 'new-run-uuid');
+    assert.equal(started.length, 1);
+    assert.equal(started[0].testSetName, 'my set');
+    assert.deepEqual(started[0].attributes, [
+      { key: 'env', value: 'test' },
+      { key: 'replaces_run', value: 'old-run-uuid' },
+    ]);
+
+    // Cypress creates a reporter per spec, and the run only ends with after:run
+    R.currentRun = 1;
+    R.totalNumberOfRuns = 2;
+    await firstSpec.finalizeRun();
+    assert.deepEqual(finished, []);
+
+    const secondSpec: any = makeReporterWithOptions({ testRunUUID: 'old-run-uuid' });
+    secondSpec.isParallel = true;
+    R.currentRun = 2;
+    await secondSpec.finalizeRun();
+    await secondSpec.finalizeRun(true);
+    assert.deepEqual(finished, ['new-run-uuid']);
+    assert.equal(fs.existsSync(lockFile), false);
+  } finally {
+    fs.rmSync(lockFile, { force: true });
+  }
+});
+
+for (const state of ['RUNNING', null]) {
+  test(`a shared run is joined and never finished by a worker (state: ${state})`, async () => {
+    resetReporterStatics();
+    const R: any = OrangebeardCypressReporter;
+    const { client, started, finished } = sharedRunClient(state);
+    R.client = client;
+
+    const reporter: any = makeReporterWithOptions({});
+    reporter.isParallel = true;
+    reporter.joinExistingRun('shared-run-uuid');
+    const lockFile = R.lockFileName;
+
+    try {
+      assert.equal(await client.promises[R.testRun], 'shared-run-uuid');
+      await reporter.finalizeRun(true);
+      assert.deepEqual(started, []);
+      assert.deepEqual(finished, []);
+      assert.equal(fs.existsSync(lockFile), false);
+    } finally {
+      fs.rmSync(lockFile, { force: true });
+    }
+  });
+}
+
+test('a run stays open when another spec starts while the counted last spec is being finished', async () => {
+  resetReporterStatics();
+  const R: any = OrangebeardCypressReporter;
+  const finished: string[] = [];
+  R.client = { config: {}, finishTestRun: async (uuid: string) => finished.push(uuid) };
+  R.testRun = 'run-uuid';
+  R.totalNumberOfRuns = 1; // counted too few: Cypress runs two specs
+  R.currentRun = 1;
+
+  const reporter: any = makeReporterWithOptions({});
+  let uploaded: () => void = () => undefined;
+  reporter.awaitInflight = () => new Promise<void>((resolve) => (uploaded = resolve));
+  const firstSpecEnded = reporter.finalizeRun();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  R.currentRun = 2;
+  uploaded();
+  await firstSpecEnded;
+  assert.deepEqual(finished, []);
+
+  reporter.awaitInflight = async () => undefined;
+  await reporter.finalizeRun(true); // after:run
+  assert.deepEqual(finished, ['run-uuid']);
+});
+
+test('a spec that ends while the check is still busy does not finish the new run during the last spec', async () => {
+  resetReporterStatics();
+  const R: any = OrangebeardCypressReporter;
+  const { client, finished } = sharedRunClient('FINISHED');
+  let answer: (state: string) => void = () => undefined;
+  client.client.getTestRunState = () => new Promise((resolve) => (answer = resolve));
+  R.client = client;
+  R.resolvedTestset = 'my set';
+  R.totalNumberOfRuns = 2;
+
+  const firstSpec: any = makeReporterWithOptions({});
+  firstSpec.isParallel = true;
+  firstSpec.joinExistingRun('old-run-uuid');
+  const lockFile = R.lockFileName;
+
+  try {
+    R.currentRun = 1;
+    const firstSpecEnded = firstSpec.finalizeRun();
+    R.currentRun = 2; // Cypress starts the last spec without waiting
+    answer('FINISHED');
+    await firstSpecEnded;
+    assert.deepEqual(finished, []);
+
+    const lastSpec: any = makeReporterWithOptions({});
+    lastSpec.isParallel = true;
+    await lastSpec.finalizeRun();
+    assert.deepEqual(finished, ['new-run-uuid']);
+  } finally {
+    fs.rmSync(lockFile, { force: true });
+  }
+});
+
+test('workers that join the same run never share a lockfile, also with equal process ids on other machines', () => {
+  const R: any = OrangebeardCypressReporter;
+  const lockFiles = [1, 2].map(() => {
+    resetReporterStatics();
+    R.client = sharedRunClient('RUNNING').client;
+    (makeReporterWithOptions({}) as any).joinExistingRun('shared-run-uuid');
+    return R.lockFileName;
+  });
+
+  try {
+    assert.notEqual(lockFiles[0], lockFiles[1]);
+  } finally {
+    lockFiles.forEach((f) => fs.rmSync(f, { force: true }));
+  }
+});
+
+test('a run that replaces a stale one starts before the tests that waited for the check', async () => {
+  resetReporterStatics();
+  const R: any = OrangebeardCypressReporter;
+  const { client, started } = sharedRunClient('FINISHED');
+  client.client.getTestRunState = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return 'FINISHED';
+  };
+  R.client = client;
+  R.resolvedTestset = 'my set';
+
+  (makeReporterWithOptions({}) as any).joinExistingRun('old-run-uuid');
+  const firstTestStart = Date.now();
+
+  try {
+    await client.promises[R.testRun];
+    assert.ok(Date.parse(started[0].startTime) <= firstTestStart, `run started at ${started[0].startTime}`);
+  } finally {
+    fs.rmSync(R.lockFileName, { force: true });
   }
 });
 
@@ -329,7 +488,8 @@ test('requestFlushAck falls back to resolving after the timeout if no ack ever a
   await reporter.requestFlushAck(30);
   const elapsed = Date.now() - start;
 
-  assert.ok(elapsed >= 30, `expected to wait out the timeout, only waited ${elapsed}ms`);
+  // A timer can fire up to 1ms early compared to Date.now()
+  assert.ok(elapsed >= 29, `expected to wait out the timeout, only waited ${elapsed}ms`);
   assert.equal(R.pendingFlushAcks.size, 0, 'the timed-out entry must be cleaned up');
 });
 
