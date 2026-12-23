@@ -142,6 +142,9 @@ registerOrangebeardCommands();
 // registerOrangebeardCommands({ captureCypressCommandSteps: false });
 ```
 
+The steps and logs are sent after each test, in an `afterEach` hook named `send to Orangebeard`, with the times at which
+they really happened. Commands called with `{ log: false }` are not reported.
+
 ## Options
 ### Reporter options (`reporterOptions`)
 These are passed under `reporterOptions` in `cypress.config.*`.
