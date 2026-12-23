@@ -414,7 +414,8 @@ test('requestFlushAck falls back to resolving after the timeout if no ack ever a
   await reporter.requestFlushAck(30);
   const elapsed = Date.now() - start;
 
-  assert.ok(elapsed >= 30, `expected to wait out the timeout, only waited ${elapsed}ms`);
+  // A timer can fire up to 1ms early compared to Date.now()
+  assert.ok(elapsed >= 29, `expected to wait out the timeout, only waited ${elapsed}ms`);
   assert.equal(R.pendingFlushAcks.size, 0, 'the timed-out entry must be cleaned up');
 });
 
