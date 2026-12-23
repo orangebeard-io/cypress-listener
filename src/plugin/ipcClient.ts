@@ -32,6 +32,9 @@ export function connectIPCClient(config: any): SendFn {
       outbox.open();
     });
 
+    // Registered again in the same process: node-ipc reuses the connection, without a new 'connect'
+    if (channel.socket?.readyState === 'open') outbox.open();
+
     channel.on('disconnect', () => {
       outbox.close();
       (ipc as any).log('Orangebeard disconnected');

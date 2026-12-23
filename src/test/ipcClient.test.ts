@@ -57,6 +57,24 @@ test('regression: a screenshot taken before the reporter server is reachable is 
   ]);
 });
 
+test('a plugin that is registered again uses the connection that is already open', async () => {
+  const handlers: Record<string, (...args: any[]) => any> = {};
+  registerOrangebeardPlugin((event: string, handler: any) => {
+    handlers[event] = handler;
+  }, { some: 'config' });
+
+  const received = new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('the message was not delivered')), 1000);
+    reporterIpc.server.on(IPC_EVENTS.LOG, (log: any) => {
+      clearTimeout(timer);
+      resolve(log.message);
+    });
+  });
+  (handlers.task as any).orangebeard_log({ message: 'after registering again' });
+
+  assert.equal(await received, 'after registering again');
+});
+
 test('outbox keeps messages while disconnected and sends them in order, once, on open', () => {
   const sent: any[] = [];
   const outbox = createOutbox((event, payload) => sent.push([event, payload]));

@@ -256,6 +256,38 @@ for (const state of ['RUNNING', null, 'client without state check']) {
   });
 }
 
+test('a spec that ends while the check is still busy does not finish the new run during the last spec', async () => {
+  resetReporterStatics();
+  const R: any = OrangebeardCypressReporter;
+  const { client, finished } = sharedRunClient('FINISHED');
+  let answer: (state: string) => void = () => undefined;
+  client.client.getTestRunState = () => new Promise((resolve) => (answer = resolve));
+  R.client = client;
+  R.resolvedTestset = 'my set';
+  R.totalNumberOfRuns = 2;
+
+  const firstSpec: any = makeReporterWithOptions({});
+  firstSpec.isParallel = true;
+  firstSpec.joinExistingRun('old-run-uuid');
+  const lockFile = R.lockFileName;
+
+  try {
+    R.currentRun = 1;
+    const firstSpecEnded = firstSpec.finalizeRun();
+    R.currentRun = 2; // Cypress starts the last spec without waiting
+    answer('FINISHED');
+    await firstSpecEnded;
+    assert.deepEqual(finished, []);
+
+    const lastSpec: any = makeReporterWithOptions({});
+    lastSpec.isParallel = true;
+    await lastSpec.finalizeRun();
+    assert.deepEqual(finished, ['new-run-uuid']);
+  } finally {
+    fs.rmSync(lockFile, { force: true });
+  }
+});
+
 test('workers that join the same run never share a lockfile, also with equal process ids on other machines', () => {
   const R: any = OrangebeardCypressReporter;
   const lockFiles = [1, 2].map(() => {

@@ -418,6 +418,9 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
   private async finalizeRun(force = false): Promise<void> {
     if (OrangebeardCypressReporter.disabled) return;
 
+    // Cypress can start the next spec while this one is still waiting below, so remember which spec ended.
+    const endedSpec = OrangebeardCypressReporter.currentRun;
+
     // A worker that replaced a stale shared run owns the new run, and finishes it like any other.
     const isSharedRun = this.isParallel && !(await OrangebeardCypressReporter.replacedSharedRun);
 
@@ -429,7 +432,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
     const willFinishOrFlush =
       isSharedRun ||
       force ||
-      OrangebeardCypressReporter.currentRun === OrangebeardCypressReporter.totalNumberOfRuns;
+      endedSpec === OrangebeardCypressReporter.totalNumberOfRuns;
 
     if (willFinishOrFlush) {
       // Prove every LOG/COMMAND_STEP/SCREENSHOT message the plugin process has already sent
@@ -459,7 +462,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
       return;
     }
 
-    if (!force && OrangebeardCypressReporter.currentRun !== OrangebeardCypressReporter.totalNumberOfRuns) {
+    if (!force && endedSpec !== OrangebeardCypressReporter.totalNumberOfRuns) {
       return;
     }
 
