@@ -462,9 +462,11 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
       return;
     }
 
-    if (!force && endedSpec !== OrangebeardCypressReporter.totalNumberOfRuns) {
-      return;
-    }
+    // The number of specs is an estimate: when another spec started in the meantime, this was not the last one.
+    const wasLastSpec =
+      endedSpec === OrangebeardCypressReporter.totalNumberOfRuns &&
+      endedSpec === OrangebeardCypressReporter.currentRun;
+    if (!force && !wasLastSpec) return;
 
     if (OrangebeardCypressReporter.testRunFinished || !OrangebeardCypressReporter.testRun) return;
     OrangebeardCypressReporter.testRunFinished = true;

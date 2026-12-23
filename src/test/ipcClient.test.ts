@@ -12,7 +12,7 @@ const reporterIpc = new IPCModule();
 
 after(() => {
   ipc.disconnect(getClientIpcChannelId());
-  reporterIpc.server?.stop();
+  if (reporterIpc.server) reporterIpc.server.stop();
 });
 
 test('regression: a screenshot taken before the reporter server is reachable is still delivered', async () => {
@@ -58,6 +58,21 @@ test('regression: a screenshot taken before the reporter server is reachable is 
 });
 
 test('a plugin that is registered again uses the connection that is already open', async () => {
+  registerOrangebeardPlugin(() => undefined, { some: 'config' });
+  if (!reporterIpc.server) {
+    reporterIpc.config.id = getClientIpcChannelId();
+    reporterIpc.config.silent = true;
+    await new Promise<void>((resolve) => {
+      reporterIpc.serve(resolve);
+      reporterIpc.server.start();
+    });
+  }
+  const isConnected = () => (ipc as any).of[getClientIpcChannelId()].socket?.readyState === 'open';
+  for (let i = 0; i < 100 && !isConnected(); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(isConnected(), 'the first registration did not connect');
+
   const handlers: Record<string, (...args: any[]) => any> = {};
   registerOrangebeardPlugin((event: string, handler: any) => {
     handlers[event] = handler;

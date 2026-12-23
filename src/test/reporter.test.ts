@@ -256,6 +256,31 @@ for (const state of ['RUNNING', null, 'client without state check']) {
   });
 }
 
+test('a run stays open when another spec starts while the counted last spec is being finished', async () => {
+  resetReporterStatics();
+  const R: any = OrangebeardCypressReporter;
+  const finished: string[] = [];
+  R.client = { config: {}, finishTestRun: async (uuid: string) => finished.push(uuid) };
+  R.testRun = 'run-uuid';
+  R.totalNumberOfRuns = 1; // counted too few: Cypress runs two specs
+  R.currentRun = 1;
+
+  const reporter: any = makeReporterWithOptions({});
+  let uploaded: () => void = () => undefined;
+  reporter.awaitInflight = () => new Promise<void>((resolve) => (uploaded = resolve));
+  const firstSpecEnded = reporter.finalizeRun();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  R.currentRun = 2;
+  uploaded();
+  await firstSpecEnded;
+  assert.deepEqual(finished, []);
+
+  reporter.awaitInflight = async () => undefined;
+  await reporter.finalizeRun(true); // after:run
+  assert.deepEqual(finished, ['run-uuid']);
+});
+
 test('a spec that ends while the check is still busy does not finish the new run during the last spec', async () => {
   resetReporterStatics();
   const R: any = OrangebeardCypressReporter;
