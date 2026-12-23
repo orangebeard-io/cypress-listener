@@ -1,9 +1,6 @@
-import ipc from 'node-ipc';
-
 import { IPC_EVENTS } from '../ipcEvents';
 import { connectIPCClient } from './ipcClient';
 import { createAfterRunHandler } from './afterRun';
-import { getClientIpcChannelId } from '../ipcChannelId';
 import type { OrangebeardPluginCallbacks } from './types';
 
 /**
@@ -17,19 +14,16 @@ function registerOrangebeardPlugin(
   config: any,
   callbacks?: OrangebeardPluginCallbacks,
 ): void {
-  connectIPCClient(config);
-
-  const channelId = getClientIpcChannelId();
-  const channel = () => (ipc as any).of[channelId];
+  const emit = connectIPCClient(config);
 
   on('task', {
     orangebeard_log(log: any) {
-      channel().emit(IPC_EVENTS.LOG, log);
+      emit(IPC_EVENTS.LOG, log);
       return null;
     },
 
     orangebeard_step(step: any) {
-      channel().emit(IPC_EVENTS.COMMAND_STEP, step);
+      emit(IPC_EVENTS.COMMAND_STEP, step);
       return null;
     },
   });
@@ -41,7 +35,7 @@ function registerOrangebeardPlugin(
       logMessage = callbacks.screenshotLogFn(screenshotInfo);
     }
 
-    channel().emit(IPC_EVENTS.SCREENSHOT, {
+    emit(IPC_EVENTS.SCREENSHOT, {
       logMessage,
       screenshotInfo,
     });
@@ -51,7 +45,7 @@ function registerOrangebeardPlugin(
 
   // Cypress >= 10
   on('after:spec', (spec: any, results: any) => {
-    channel().emit(IPC_EVENTS.SPEC_ARTIFACTS, {
+    emit(IPC_EVENTS.SPEC_ARTIFACTS, {
       spec,
       results,
     });
@@ -64,7 +58,7 @@ function registerOrangebeardPlugin(
   on(
     'after:run',
     createAfterRunHandler(
-      () => channel().emit(IPC_EVENTS.RUN_END, {}),
+      () => emit(IPC_EVENTS.RUN_END, {}),
       callbacks,
     ),
   );

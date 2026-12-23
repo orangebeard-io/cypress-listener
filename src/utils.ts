@@ -119,7 +119,8 @@ export function getTotalSpecs(config: any): number {
     sort: true,
     absolute: true,
     nodir: true,
-    ignore: [config.supportFile].concat(getFixtureFolderPattern(config)),
+    // supportFile is `false` when the project has none
+    ignore: [config.supportFile, ...getFixtureFolderPattern(config)].filter(Boolean),
   };
 
   const doesNotMatchAllIgnoredPatterns = (file: string) =>

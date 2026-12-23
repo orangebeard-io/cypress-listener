@@ -39,3 +39,21 @@ test('getTotalSpecs counts matching specPattern files', () => {
 
   assert.equal(count, 2);
 });
+
+test('getTotalSpecs leaves out the support file, and works without one', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-cypress-listener-')).replace(/\\/g, '/');
+  for (const file of ['a.cy.js', 'b.cy.js', 'support.cy.js']) {
+    fs.writeFileSync(path.join(root, file), '');
+  }
+
+  const count = (supportFile: unknown) =>
+    getTotalSpecs({ specPattern: `${root}/*.cy.js`, excludeSpecPattern: [], supportFile, fixturesFolder: false });
+
+  try {
+    assert.equal(count(`${root}/support.cy.js`), 2);
+    assert.equal(count(false), 3); // Cypress' setting for "no support file"
+    assert.equal(count(undefined), 3);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

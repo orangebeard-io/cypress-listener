@@ -2,12 +2,25 @@ import ipc from 'node-ipc';
 
 import { IPC_EVENTS } from '../ipcEvents';
 import { getClientIpcChannelId } from '../ipcChannelId';
+import { createOutbox, type SendFn } from './outbox';
 
-export function connectIPCClient(config: any): void {
+// The reporter only starts its IPC server when the first spec starts, long after Cypress loaded
+// this plugin. Retry quickly, so the connection is there before the first test reports anything:
+// the reporter attributes logs and steps to the test that is active when they arrive.
+const CONNECT_RETRY_MS = 100;
+
+/**
+ * Connects to the reporter's IPC server.
+ *
+ * @returns a function that sends a message to the reporter. Messages sent while there is no
+ *   connection are kept, and delivered in order once there is one.
+ */
+export function connectIPCClient(config: any): SendFn {
   const channelId = getClientIpcChannelId();
+  const outbox = createOutbox((event, payload) => (ipc as any).of[channelId].emit(event, payload));
 
   (ipc as any).config.id = channelId;
-  (ipc as any).config.retry = 1500;
+  (ipc as any).config.retry = CONNECT_RETRY_MS;
   (ipc as any).config.silent = true;
 
   (ipc as any).connectTo(channelId, () => {
@@ -16,9 +29,11 @@ export function connectIPCClient(config: any): void {
     channel.on('connect', () => {
       (ipc as any).log('Orangebeard connected');
       channel.emit(IPC_EVENTS.CONFIG, config);
+      outbox.open();
     });
 
     channel.on('disconnect', () => {
+      outbox.close();
       (ipc as any).log('Orangebeard disconnected');
     });
 
@@ -32,4 +47,6 @@ export function connectIPCClient(config: any): void {
       channel.emit(IPC_EVENTS.FLUSH_ACK, { id: payload?.id });
     });
   });
+
+  return outbox.emit;
 }
