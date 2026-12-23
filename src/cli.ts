@@ -114,7 +114,14 @@ async function main(): Promise<void> {
 
   if (cmd === 'finish-run') {
     const testRunUUID = requireString(options.testRunUUID ?? process.env.ORANGEBEARD_TEST_RUN_UUID, 'testRunUUID');
-    await client.finishTestRun(testRunUUID as any, { endTime: getTime() } as any);
+    const { status } = await client.finishTestRun(testRunUUID as any, { endTime: getTime() } as any);
+    if (status === 'ALREADY_FINISHED' || status === 'NOT_FOUND') {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `Test run ${testRunUUID} was not open anymore (${status}). ` +
+          'Is testRunUUID (ORANGEBEARD_TEST_RUN_UUID) left over from an earlier pipeline?',
+      );
+    }
     return;
   }
 

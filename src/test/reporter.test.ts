@@ -27,6 +27,7 @@ function resetReporterStatics() {
   R.disabled = false;
   R.testRun = null;
   R.testRunFinished = false;
+  R.replacedSharedRun = Promise.resolve(false);
   R.lockFileName = null;
   R.currentRun = 0;
   R.totalNumberOfRuns = 0;
@@ -175,21 +176,105 @@ test('regression: joinExistingRun never calls startAnnouncedTestRun (parallel wo
   R.client = {
     promises: {},
     uuidMap: {},
+    client: { getTestRunState: async () => 'RUNNING' },
     startAnnouncedTestRun: (...args: any[]) => startAnnouncedCalls.push(args),
   };
 
   const reporter: any = makeReporterWithOptions({});
-  const lockPath = path.join(process.cwd(), 'orangebeard-shared-run-uuid.lock');
 
   try {
     reporter.joinExistingRun('shared-run-uuid');
-
     assert.equal(startAnnouncedCalls.length, 0);
-    assert.equal(R.testRun, 'shared-run-uuid');
   } finally {
-    if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
+    if (R.lockFileName) fs.rmSync(R.lockFileName, { force: true });
   }
 });
+
+function sharedRunClient(state: string | null) {
+  const started: any[] = [];
+  const finished: any[] = [];
+  const client = {
+    config: { attributes: [{ key: 'env', value: 'test' }] },
+    promises: {} as Record<string, Promise<string | null>>,
+    uuidMap: {} as Record<string, string>,
+    client: {
+      getTestRunState: async () => state,
+      startTestRun: async (run: any) => {
+        started.push(run);
+        return 'new-run-uuid';
+      },
+    },
+    finishTestRun: async (uuid: string) => {
+      finished.push(client.uuidMap[uuid]);
+    },
+  };
+  return { client, started, finished };
+}
+
+test('a stale shared run is replaced by a new run, which every spec reports to and which is finished once', async () => {
+  resetReporterStatics();
+  const R: any = OrangebeardCypressReporter;
+  const { client, started, finished } = sharedRunClient('FINISHED');
+  R.client = client;
+  R.resolvedTestset = 'my set';
+
+  const firstSpec: any = makeReporterWithOptions({ testRunUUID: 'old-run-uuid' });
+  firstSpec.isParallel = true;
+  firstSpec.joinExistingRun('old-run-uuid');
+  const lockFile = R.lockFileName;
+
+  try {
+    assert.equal(await client.promises[R.testRun], 'new-run-uuid');
+    assert.equal(client.uuidMap[R.testRun], 'new-run-uuid');
+    assert.equal(started.length, 1);
+    assert.equal(started[0].testSetName, 'my set');
+    assert.deepEqual(started[0].attributes, [
+      { key: 'env', value: 'test' },
+      { key: 'replaces_run', value: 'old-run-uuid' },
+    ]);
+
+    // Cypress creates a reporter per spec, and the run only ends with after:run
+    R.currentRun = 1;
+    R.totalNumberOfRuns = 2;
+    await firstSpec.finalizeRun();
+    assert.deepEqual(finished, []);
+
+    const secondSpec: any = makeReporterWithOptions({ testRunUUID: 'old-run-uuid' });
+    secondSpec.isParallel = true;
+    R.currentRun = 2;
+    await secondSpec.finalizeRun();
+    await secondSpec.finalizeRun(true);
+    assert.deepEqual(finished, ['new-run-uuid']);
+    assert.equal(fs.existsSync(lockFile), false);
+  } finally {
+    fs.rmSync(lockFile, { force: true });
+  }
+});
+
+for (const state of ['RUNNING', null, 'client without state check']) {
+  test(`a shared run is joined and never finished by a worker (state: ${state})`, async () => {
+    resetReporterStatics();
+    const R: any = OrangebeardCypressReporter;
+    const { client, started, finished } = sharedRunClient(state);
+    if (state === 'client without state check') delete (client.client as any).getTestRunState;
+    R.client = client;
+
+    const reporter: any = makeReporterWithOptions({});
+    reporter.isParallel = true;
+    reporter.joinExistingRun('shared-run-uuid');
+    const lockFile = R.lockFileName;
+
+    try {
+      assert.equal(await client.promises[R.testRun], 'shared-run-uuid');
+      await reporter.finalizeRun(true);
+      assert.deepEqual(started, []);
+      assert.deepEqual(finished, []);
+      assert.equal(fs.existsSync(lockFile), false);
+    } finally {
+      fs.rmSync(lockFile, { force: true });
+    }
+  });
+}
 
 test('regression: parallel mode keeps its lockfile alive until the forced (RUN_END) flush, not every per-spec flush', async () => {
   // Without a lockfile, the plugin's after:run hook has nothing to wait for and Cypress can

@@ -11,7 +11,8 @@ import { level, status, testEntity } from '../constants';
 import { getBytes, getOrangebeardClientSettings, getStartTestRun, getTime, getTotalSpecs } from '../utils';
 import { buildErrorLogs, formatAsMarkdownCodeBlock, formatAsMarkdownJson, normalizeIncomingLog } from './logging';
 import { CommandStepTracker } from './commandStepTracker';
-import { createLockFile, deleteLockFile } from './lockfile';
+import { createLockFile, deleteLockFile, refreshLockFile } from './lockfile';
+import { resolveSharedRun } from './sharedRun';
 import { indexSpecSuite, normalizeSpecKey, resolveRootSuiteIdForSpec, type SpecSuiteIndex } from './specSuiteIndex';
 import { indexTestName, resolveTestIdForNameKey, resolveTestIdForScreenshotPath, type TestNameIndex } from './testNameIndex';
 import { getTestAttributesFromTags } from './tags';
@@ -53,8 +54,12 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
       getTestRunUUID: () => OrangebeardCypressReporter.testRun!,
       getCurrentTestUUID: () => this.getCurrentTestTempId(),
       resolveTestIdForNameKey: (name: string) => resolveTestIdForNameKey(OrangebeardCypressReporter.testNameToUUID, name),
-      startStep: (payload: any) => OrangebeardCypressReporter.client!.startStep(payload as any) as UUID,
+      startStep: (payload: any) => {
+        OrangebeardCypressReporter.noteActivity();
+        return OrangebeardCypressReporter.client!.startStep(payload as any) as UUID;
+      },
       finishStep: (stepId: UUID, payload: any) => {
+        OrangebeardCypressReporter.noteActivity();
         OrangebeardCypressReporter.client!.finishStep(stepId, payload as any);
       },
       logMessage: (testId, message, logLevel, stepId, logFormat) =>
@@ -240,6 +245,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
       const normalizedSuiteName =
         this.isParallel && suite.isRoot && runnerId ? `[${runnerId}] ${suiteName}` : suiteName;
 
+      OrangebeardCypressReporter.noteActivity();
       const newSuite = OrangebeardCypressReporter.client!.startSuite({
         testRunUUID: OrangebeardCypressReporter.testRun!,
         parentSuiteUUID: suite.isRoot ? null : this.getCurrentSuiteTempId(),
@@ -405,13 +411,16 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
   private async finalizeRun(force = false): Promise<void> {
     if (OrangebeardCypressReporter.disabled) return;
 
+    // A worker that replaced a stale shared run owns the new run, and finishes it like any other.
+    const isSharedRun = this.isParallel && !(await OrangebeardCypressReporter.replacedSharedRun);
+
     // Only the call that will actually attempt to finish/flush needs proof that every
     // already-sent LOG/COMMAND_STEP/SCREENSHOT message has been received - paying the IPC
     // round-trip on every non-final spec's EVENT_RUN_END would add avoidable latency (and, if
     // the plugin's socket is ever stale, an avoidable stall) to every spec transition instead
     // of just the one that matters. Mirrors the parallel/force/heuristic checks below.
     const willFinishOrFlush =
-      this.isParallel ||
+      isSharedRun ||
       force ||
       OrangebeardCypressReporter.currentRun === OrangebeardCypressReporter.totalNumberOfRuns;
 
@@ -430,7 +439,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
 
     // Parallel runners never finish the run; they only flush. A coordinator finishes the
     // shared run once via `orangebeard-cy finish-run`.
-    if (this.isParallel) {
+    if (isSharedRun) {
       await this.flushClient();
 
       // Only remove the lockfile once we know for sure this process is done (the `force`
@@ -470,13 +479,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
     }
 
     OrangebeardCypressReporter.testRun = OrangebeardCypressReporter.client!.startTestRun(
-      getStartTestRun({
-        testset,
-        description:
-          OrangebeardCypressReporter.client?.config?.description ?? this.options.description,
-        attributes:
-          OrangebeardCypressReporter.client?.config?.attributes ?? this.options.attributes,
-      }),
+      this.getTestRunToStart(testset),
     ) as UUID;
 
     OrangebeardCypressReporter.lockFileName = createLockFile(OrangebeardCypressReporter.testRun, {
@@ -484,23 +487,52 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
     });
   }
 
-  private joinExistingRun(testRunUUID: UUID): void {
-    // Ensure async client can treat the provided UUID as an already-resolved parent.
-    const clientAny = OrangebeardCypressReporter.client! as any;
-    clientAny.promises[testRunUUID] = Promise.resolve(testRunUUID);
-    clientAny.uuidMap[testRunUUID] = testRunUUID;
+  private getTestRunToStart(testset: string): ReturnType<typeof getStartTestRun> {
+    return getStartTestRun({
+      testset,
+      description: OrangebeardCypressReporter.client?.config?.description ?? this.options.description,
+      attributes: OrangebeardCypressReporter.client?.config?.attributes ?? this.options.attributes,
+    });
+  }
 
-    // Deliberately no test-run/start(-related) call here: the run was already started once
+  private joinExistingRun(testRunUUID: UUID): void {
+    const clientAny = OrangebeardCypressReporter.client! as any;
+    const decision = resolveSharedRun(testRunUUID, {
+      // Optional call: clients up to 2.0.13 cannot check the state yet.
+      getState: async (uuid) => (await clientAny.client.getTestRunState?.(uuid)) ?? null,
+      startNewRun: () => {
+        const run = this.getTestRunToStart(OrangebeardCypressReporter.resolvedTestset!);
+        const attributes = [...(run.attributes ?? []), { key: 'replaces_run', value: testRunUUID }];
+        return clientAny.client.startTestRun({ ...run, attributes });
+      },
+    });
+
+    // Report to a temporary UUID, like for a run started here: the async client holds everything
+    // back until its promise tells which run it became.
+    const temporaryUUID = randomUUID();
+    clientAny.promises[temporaryUUID] = decision.then(({ testRunUUID: actualUUID }) => {
+      if (actualUUID) clientAny.uuidMap[temporaryUUID] = actualUUID;
+      return actualUUID;
+    });
+    OrangebeardCypressReporter.replacedSharedRun = decision.then(({ startedHere }) => startedHere);
+
+    // Deliberately no test-run/start(-related) call for the shared run: it was already started once
     // by the coordinator (`orangebeard-cy start-run`). Every parallel worker calling that
     // endpoint again for the same shared run corrupts/loses data server-side.
 
-    OrangebeardCypressReporter.testRun = testRunUUID;
+    OrangebeardCypressReporter.testRun = temporaryUUID;
 
     // Without a lockfile, the plugin's after:run hook has nothing to wait for, and Cypress
     // can force-exit before this worker's screenshot/video/log uploads actually finish.
     OrangebeardCypressReporter.lockFileName = createLockFile(testRunUUID, {
       cleanupOldLockfiles: this.options.cleanupOldLockfiles,
     });
+  }
+
+  private static noteActivity(): void {
+    if (OrangebeardCypressReporter.lockFileName) {
+      refreshLockFile(OrangebeardCypressReporter.lockFileName);
+    }
   }
 
   private static numberOfRuns(): void {
@@ -553,6 +585,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
       logFormat,
     };
 
+    OrangebeardCypressReporter.noteActivity();
     return OrangebeardCypressReporter.client!.log(logItem as any) as UUID;
   }
 
@@ -576,6 +609,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
       },
     };
 
+    OrangebeardCypressReporter.noteActivity();
     OrangebeardCypressReporter.client!.sendAttachment(payload);
   }
 
@@ -595,6 +629,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
 
     const attributes = getTestAttributesFromTags(test);
 
+    OrangebeardCypressReporter.noteActivity();
     const newTest = OrangebeardCypressReporter.client!.startTest({
       testRunUUID: OrangebeardCypressReporter.testRun!,
       suiteUUID: parent,
@@ -645,6 +680,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
     // make sure we don't leak steps.
     this.commandStepTracker.cleanupDanglingSteps();
 
+    OrangebeardCypressReporter.noteActivity();
     OrangebeardCypressReporter.client!.finishTest(this.getCurrentTestTempId()!, {
       testRunUUID: OrangebeardCypressReporter.testRun!,
       status: skipped ? status.SKIPPED : test.state === 'failed' ? status.FAILED : status.PASSED,
@@ -668,6 +704,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
     const parentTest = this.getCurrentTestTempId();
     if (!parentTest) return undefined;
 
+    OrangebeardCypressReporter.noteActivity();
     const newStep = OrangebeardCypressReporter.client!.startStep({
       testRunUUID: OrangebeardCypressReporter.testRun!,
       testUUID: parentTest,
@@ -692,6 +729,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
   private finishStep(step: any, stepTempId: UUID | null): void {
     if (!stepTempId) return;
 
+    OrangebeardCypressReporter.noteActivity();
     OrangebeardCypressReporter.client!.finishStep(stepTempId, {
       testRunUUID: OrangebeardCypressReporter.testRun!,
       status: step.status === 'failed' ? status.FAILED : status.PASSED,
@@ -977,6 +1015,8 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
 
   private static testRun: UUID | null = null;
   private static testRunFinished = false;
+  // Parallel mode: resolves to true when the shared run was stale and this process started its own
+  private static replacedSharedRun: Promise<boolean> = Promise.resolve(false);
   private static client: OrangebeardAsyncV3Client | null = null;
   private static configuration: CypressReporterConfiguration | null = null;
   private static cypressConfig: any;
