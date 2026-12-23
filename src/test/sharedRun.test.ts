@@ -9,7 +9,11 @@ const NEW_RUN = '22222222-2222-2222-2222-222222222222' as const;
 function resolveWith(...states: any[]) {
   let started = 0;
   const decision = resolveSharedRun(RUN, {
-    getState: async () => states.shift(),
+    getState: async () => {
+      const state = states.shift();
+      if (state instanceof Error) throw state;
+      return state;
+    },
     startNewRun: async () => {
       started += 1;
       return NEW_RUN;
@@ -30,6 +34,8 @@ for (const [name, states, expected] of [
   ['joins a run that is only known at the second check', ['UNKNOWN', 'RUNNING'], joined],
   ['replaces a run that stays unknown', ['UNKNOWN', 'UNKNOWN'], replaced],
   ['joins when the second check gives no usable answer', ['UNKNOWN', null], joined],
+  ['joins when the check fails', [new Error('failed')], joined],
+  ['joins when the second check fails', ['UNKNOWN', new Error('failed')], joined],
 ] as Array<[string, any[], any]>) {
   test(`resolveSharedRun ${name}`, async () => {
     const { result, started, statesLeft } = await resolveWith(...states);

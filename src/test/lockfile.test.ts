@@ -46,9 +46,9 @@ test('a lockfile is stale when its process is gone', () => {
 
 test('a lockfile is stale after two hours without activity by default', () => {
   assert.equal(isStaleLockfile(lockfile('recent', { pid: process.pid }, 119)), false);
-  assert.equal(isStaleLockfile(lockfile('inactive', { pid: process.pid }, 121)), true);
+  assert.equal(isStaleLockfile(lockfile('inactive', { pid: process.pid }, 122)), true);
   assert.equal(isStaleLockfile(lockfile('empty-recent', null, 119)), false);
-  assert.equal(isStaleLockfile(lockfile('empty-inactive', null, 121)), true);
+  assert.equal(isStaleLockfile(lockfile('empty-inactive', null, 122)), true);
 });
 
 test('the inactivity limit is configurable, and an invalid value falls back to the default', () => {
@@ -93,6 +93,29 @@ test('refreshLockFile keeps a lockfile active, at most once a minute', (t) => {
   t.mock.timers.tick(31_000);
   refreshLockFile(own);
   assert.equal(isStaleLockfile(own), false);
+});
+
+test('a short inactivity limit never removes the lockfile of a worker that reported within it', (t) => {
+  process.env.ORANGEBEARD_LOCKFILE_INACTIVITY_MINUTES = '1';
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const own = createLockFile(RUN);
+  fs.utimesSync(own, new Date(start), new Date(start));
+
+  t.mock.timers.tick(55_000);
+  refreshLockFile(own);
+  t.mock.timers.tick(20_000); // reported 20 seconds ago
+  assert.equal(isStaleLockfile(own), false);
+
+  // activity that came too soon after a refresh to be written
+  refreshLockFile(own);
+  t.mock.timers.tick(10_000);
+  refreshLockFile(own);
+  t.mock.timers.tick(59_000);
+  assert.equal(isStaleLockfile(own), false);
+
+  t.mock.timers.tick(60_000);
+  assert.equal(isStaleLockfile(own), true);
 });
 
 test('a missing lockfile never causes an error', (t) => {

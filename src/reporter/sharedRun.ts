@@ -26,10 +26,12 @@ export async function resolveSharedRun(
   testRunUUID: UUID,
   { getState, startNewRun, unknownRetryDelayMs = 2000 }: SharedRunDependencies,
 ): Promise<SharedRunDecision> {
-  let state = await getState(testRunUUID);
+  const check = () => getState(testRunUUID).catch(() => null);
+
+  let state = await check();
   if (state === 'UNKNOWN') {
     await new Promise((resolve) => setTimeout(resolve, unknownRetryDelayMs));
-    state = await getState(testRunUUID);
+    state = await check();
   }
 
   if (state === null) {

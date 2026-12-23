@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { getStartTestRun, getTotalSpecs } from '../utils';
+import { getStartTestRun, getTotalSpecs, isExplicitlyDisabled } from '../utils';
 
 test('getStartTestRun uses provided testset string', () => {
   const run = getStartTestRun({
@@ -56,4 +56,22 @@ test('getTotalSpecs leaves out the support file, and works without one', () => {
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('isExplicitlyDisabled respects reporterOptions.disabled and ORANGEBEARD_DISABLED env var', () => {
+  delete process.env.ORANGEBEARD_DISABLED;
+  assert.equal(isExplicitlyDisabled({}), false);
+  assert.equal(isExplicitlyDisabled(undefined), false);
+
+  assert.equal(isExplicitlyDisabled({ disabled: true }), true);
+
+  assert.equal(isExplicitlyDisabled({ disabled: false }), false);
+
+  process.env.ORANGEBEARD_DISABLED = 'true';
+  assert.equal(isExplicitlyDisabled({ disabled: false }), true);
+
+  process.env.ORANGEBEARD_DISABLED = '0';
+  assert.equal(isExplicitlyDisabled({ disabled: false }), false);
+
+  delete process.env.ORANGEBEARD_DISABLED;
 });

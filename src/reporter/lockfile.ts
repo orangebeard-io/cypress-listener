@@ -3,7 +3,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 
 const DEFAULT_INACTIVITY_MINUTES = 120;
-const REFRESH_INTERVAL_MS = 60_000;
 
 export type LockfileOptions = {
   cleanupOldLockfiles?: boolean;
@@ -24,6 +23,11 @@ export function listLockfiles(): string[] {
 function inactivityLimitMs(): number {
   const minutes = Number(process.env.ORANGEBEARD_LOCKFILE_INACTIVITY_MINUTES);
   return (Number.isFinite(minutes) && minutes > 0 ? minutes : DEFAULT_INACTIVITY_MINUTES) * 60_000;
+}
+
+/** At most once a minute, but often enough for a short inactivity limit. */
+function refreshIntervalMs(): number {
+  return Math.min(60_000, inactivityLimitMs() / 2);
 }
 
 /** Lockfiles of older listener versions are empty, so their owner is not known. */
@@ -51,7 +55,8 @@ export function isStaleLockfile(filename: string): boolean {
   if (owner && owner.host === os.hostname() && !isRunning(owner.pid)) return true;
 
   try {
-    return Date.now() - fs.statSync(filename).mtimeMs > inactivityLimitMs();
+    // Activity right after a refresh is not written, so allow for one interval extra
+    return Date.now() - fs.statSync(filename).mtimeMs > inactivityLimitMs() + refreshIntervalMs();
   } catch {
     return true; // removed in the meantime
   }
@@ -77,6 +82,10 @@ function cleanupOldLockfiles(): void {
   }
 }
 
+/**
+ * @param tempId Unique per worker, and not the UUID of a shared run: workers on several machines can
+ *   share a folder, a run and even a process id.
+ */
 export function createLockFile(tempId: UUID, options: LockfileOptions = {}): string {
   if (options.cleanupOldLockfiles !== false) {
     cleanupOldLockfiles();
@@ -88,8 +97,7 @@ export function createLockFile(tempId: UUID, options: LockfileOptions = {}): str
     console.warn(`Previous lock file(s) present :${existing}. Is another test run still in progress?`);
   }
 
-  // The pid keeps workers that share a run and a folder from removing each other's lockfile.
-  const filename = `orangebeard-${tempId}-${process.pid}.lock`;
+  const filename = `orangebeard-${tempId}.lock`;
   const owner: LockfileOwner = { pid: process.pid, host: os.hostname() };
   fs.writeFileSync(filename, JSON.stringify(owner));
   lastRefresh = Date.now();
@@ -99,7 +107,7 @@ export function createLockFile(tempId: UUID, options: LockfileOptions = {}): str
 /** Marks the lockfile as active. Cheap enough to call for every reported item. */
 export function refreshLockFile(filename: string): void {
   const now = Date.now();
-  if (now - lastRefresh < REFRESH_INTERVAL_MS) return;
+  if (now - lastRefresh < refreshIntervalMs()) return;
   lastRefresh = now;
 
   try {

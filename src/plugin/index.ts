@@ -1,6 +1,7 @@
 import { IPC_EVENTS } from '../ipcEvents';
 import { connectIPCClient } from './ipcClient';
 import { createAfterRunHandler } from './afterRun';
+import { isExplicitlyDisabled } from '../utils';
 import type { OrangebeardPluginCallbacks } from './types';
 
 /**
@@ -14,7 +15,8 @@ function registerOrangebeardPlugin(
   config: any,
   callbacks?: OrangebeardPluginCallbacks,
 ): void {
-  const emit = connectIPCClient(config);
+  // A disabled reporter never starts its IPC server, so there is nothing to connect to or keep messages for
+  const emit = isExplicitlyDisabled(config?.reporterOptions) ? () => undefined : connectIPCClient(config);
 
   on('task', {
     orangebeard_log(log: any) {

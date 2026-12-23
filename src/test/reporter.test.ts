@@ -65,26 +65,6 @@ test('resolveTestset precedence: client > reporterOptions > env', () => {
   delete process.env.ORANGEBEARD_TESTSET;
 });
 
-test('isExplicitlyDisabled respects reporterOptions.disabled and ORANGEBEARD_DISABLED env var', () => {
-  delete process.env.ORANGEBEARD_DISABLED;
-  const reporter: any = makeReporterWithOptions({});
-  assert.equal(reporter.isExplicitlyDisabled(), false);
-
-  reporter.options = { disabled: true };
-  assert.equal(reporter.isExplicitlyDisabled(), true);
-
-  reporter.options = { disabled: false };
-  assert.equal(reporter.isExplicitlyDisabled(), false);
-
-  process.env.ORANGEBEARD_DISABLED = 'true';
-  assert.equal(reporter.isExplicitlyDisabled(), true);
-
-  process.env.ORANGEBEARD_DISABLED = '0';
-  assert.equal(reporter.isExplicitlyDisabled(), false);
-
-  delete process.env.ORANGEBEARD_DISABLED;
-});
-
 test('finalizeRun(force=true) finishes the run even when the spec-count heuristic never matches (--spec subset)', async () => {
   resetReporterStatics();
   const R: any = OrangebeardCypressReporter;
@@ -275,6 +255,44 @@ for (const state of ['RUNNING', null, 'client without state check']) {
     }
   });
 }
+
+test('workers that join the same run never share a lockfile, also with equal process ids on other machines', () => {
+  const R: any = OrangebeardCypressReporter;
+  const lockFiles = [1, 2].map(() => {
+    resetReporterStatics();
+    R.client = sharedRunClient('RUNNING').client;
+    (makeReporterWithOptions({}) as any).joinExistingRun('shared-run-uuid');
+    return R.lockFileName;
+  });
+
+  try {
+    assert.notEqual(lockFiles[0], lockFiles[1]);
+  } finally {
+    lockFiles.forEach((f) => fs.rmSync(f, { force: true }));
+  }
+});
+
+test('a run that replaces a stale one starts before the tests that waited for the check', async () => {
+  resetReporterStatics();
+  const R: any = OrangebeardCypressReporter;
+  const { client, started } = sharedRunClient('FINISHED');
+  client.client.getTestRunState = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return 'FINISHED';
+  };
+  R.client = client;
+  R.resolvedTestset = 'my set';
+
+  (makeReporterWithOptions({}) as any).joinExistingRun('old-run-uuid');
+  const firstTestStart = Date.now();
+
+  try {
+    await client.promises[R.testRun];
+    assert.ok(Date.parse(started[0].startTime) <= firstTestStart, `run started at ${started[0].startTime}`);
+  } finally {
+    fs.rmSync(R.lockFileName, { force: true });
+  }
+});
 
 test('regression: parallel mode keeps its lockfile alive until the forced (RUN_END) flush, not every per-spec flush', async () => {
   // Without a lockfile, the plugin's after:run hook has nothing to wait for and Cypress can

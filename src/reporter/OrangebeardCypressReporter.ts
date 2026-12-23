@@ -8,7 +8,14 @@ import type { Attachment } from '@orangebeard-io/javascript-client/dist/client/m
 import { IPC_EVENTS } from '../ipcEvents';
 import { startIPCServer } from '../ipcServer';
 import { level, status, testEntity } from '../constants';
-import { getBytes, getOrangebeardClientSettings, getStartTestRun, getTime, getTotalSpecs } from '../utils';
+import {
+  getBytes,
+  getOrangebeardClientSettings,
+  getStartTestRun,
+  getTime,
+  getTotalSpecs,
+  isExplicitlyDisabled,
+} from '../utils';
 import { buildErrorLogs, formatAsMarkdownCodeBlock, formatAsMarkdownJson, normalizeIncomingLog } from './logging';
 import { CommandStepTracker } from './commandStepTracker';
 import { createLockFile, deleteLockFile, refreshLockFile } from './lockfile';
@@ -72,7 +79,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
 
     // Explicit opt-out (reporterOptions.disabled or ORANGEBEARD_DISABLED). Checked before we touch
     // the Orangebeard client/config at all, so a disabled run does no autoConfig/network work.
-    if (!OrangebeardCypressReporter.disabled && this.isExplicitlyDisabled()) {
+    if (!OrangebeardCypressReporter.disabled && isExplicitlyDisabled(this.options)) {
       OrangebeardCypressReporter.disabled = true;
     }
 
@@ -497,13 +504,14 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
 
   private joinExistingRun(testRunUUID: UUID): void {
     const clientAny = OrangebeardCypressReporter.client! as any;
+    // Prepared up front: tests start while the check is still busy, and a run must not start after them.
+    const replacement = this.getTestRunToStart(OrangebeardCypressReporter.resolvedTestset!);
     const decision = resolveSharedRun(testRunUUID, {
       // Optional call: clients up to 2.0.13 cannot check the state yet.
       getState: async (uuid) => (await clientAny.client.getTestRunState?.(uuid)) ?? null,
       startNewRun: () => {
-        const run = this.getTestRunToStart(OrangebeardCypressReporter.resolvedTestset!);
-        const attributes = [...(run.attributes ?? []), { key: 'replaces_run', value: testRunUUID }];
-        return clientAny.client.startTestRun({ ...run, attributes });
+        const attributes = [...(replacement.attributes ?? []), { key: 'replaces_run', value: testRunUUID }];
+        return clientAny.client.startTestRun({ ...replacement, attributes });
       },
     });
 
@@ -524,7 +532,7 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
 
     // Without a lockfile, the plugin's after:run hook has nothing to wait for, and Cypress
     // can force-exit before this worker's screenshot/video/log uploads actually finish.
-    OrangebeardCypressReporter.lockFileName = createLockFile(testRunUUID, {
+    OrangebeardCypressReporter.lockFileName = createLockFile(temporaryUUID, {
       cleanupOldLockfiles: this.options.cleanupOldLockfiles,
     });
   }
@@ -878,15 +886,6 @@ export default class OrangebeardCypressReporter extends Mocha.reporters.Base {
 
     const clientAny = OrangebeardCypressReporter.client! as any;
     await Promise.all(Object.values(clientAny.promises ?? {}));
-  }
-
-  private isExplicitlyDisabled(): boolean {
-    if (this.options?.disabled === true) return true;
-
-    const fromEnv = process.env.ORANGEBEARD_DISABLED;
-    if (typeof fromEnv === 'string' && /^(1|true)$/i.test(fromEnv.trim())) return true;
-
-    return false;
   }
 
   private resolveTestset(): string | null {
